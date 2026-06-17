@@ -7,13 +7,26 @@ type SizeBadgeProps = {
   label: string;
   bytes: number;
   highlight?: boolean;
+  warning?: boolean;
 };
 
-export function SizeBadge({ label, bytes, highlight = false }: SizeBadgeProps) {
+export function SizeBadge({ label, bytes, highlight = false, warning = false }: SizeBadgeProps) {
   return (
-    <View style={[styles.badge, highlight && styles.badgeHighlight]}>
+    <View
+      style={[
+        styles.badge,
+        highlight && styles.badgeHighlight,
+        warning && styles.badgeWarning,
+      ]}
+    >
       <Text style={styles.label}>{label}</Text>
-      <Text style={[styles.value, highlight && styles.valueHighlight]}>
+      <Text
+        style={[
+          styles.value,
+          highlight && styles.valueHighlight,
+          warning && styles.valueWarning,
+        ]}
+      >
         {formatBytes(bytes)}
       </Text>
     </View>
@@ -48,5 +61,12 @@ const styles = StyleSheet.create({
   },
   valueHighlight: {
     color: colors.success,
+  },
+  badgeWarning: {
+    borderColor: colors.warning,
+    backgroundColor: '#2A2010',
+  },
+  valueWarning: {
+    color: colors.warning,
   },
 });

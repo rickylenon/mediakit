@@ -1,6 +1,6 @@
 import Slider from '@react-native-community/slider';
 import * as ImagePicker from 'expo-image-picker';
-import * as MediaLibrary from 'expo-media-library';
+import * as MediaLibrary from 'expo-media-library/legacy';
 import * as Sharing from 'expo-sharing';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -19,8 +19,12 @@ import { SizeBadge } from '../components/SizeBadge';
 import { colors, radii, spacing } from '../constants/theme';
 import { formatBytes, savingsPercent } from '../utils/formatBytes';
 import {
+  COMPRESSION_PRESETS,
   compressImage,
+  CompressionPreset,
   getFileSize,
+  getTargetWidth,
+  MAX_JPEG_QUALITY,
   ResizePreset,
 } from '../utils/imageCompression';
 
@@ -28,20 +32,39 @@ type ImageCompressorScreenProps = {
   onBack: () => void;
 };
 
-const RESIZE_OPTIONS: { key: ResizePreset; label: string }[] = [
-  { key: 'original', label: 'Original' },
-  { key: '75', label: '75%' },
-  { key: '50', label: '50%' },
-  { key: '25', label: '25%' },
+const RESIZE_OPTIONS: { key: ResizePreset; shortLabel: string }[] = [
+  { key: 'original', shortLabel: 'Full' },
+  { key: '75', shortLabel: 'Large' },
+  { key: '50', shortLabel: 'Half' },
+  { key: '25', shortLabel: 'Quarter' },
 ];
+
+const QUICK_PRESETS = Object.entries(COMPRESSION_PRESETS) as [
+  Exclude<CompressionPreset, 'custom'>,
+  (typeof COMPRESSION_PRESETS)[Exclude<CompressionPreset, 'custom'>],
+][];
+
+function matchesQuickPreset(
+  preset: Exclude<CompressionPreset, 'custom'>,
+  quality: number,
+  resizePreset: ResizePreset,
+): boolean {
+  const config = COMPRESSION_PRESETS[preset];
+  return (
+    Math.abs(quality - config.quality) < 0.001 &&
+    resizePreset === config.resizePreset
+  );
+}
 
 export function ImageCompressorScreen({ onBack }: ImageCompressorScreenProps) {
   const [sourceUri, setSourceUri] = useState<string | null>(null);
   const [sourceSize, setSourceSize] = useState(0);
   const [sourceWidth, setSourceWidth] = useState(0);
   const [sourceHeight, setSourceHeight] = useState(0);
-  const [quality, setQuality] = useState(0.7);
-  const [resizePreset, setResizePreset] = useState<ResizePreset>('original');
+  const [quality, setQuality] = useState(COMPRESSION_PRESETS.balanced.quality);
+  const [resizePreset, setResizePreset] = useState<ResizePreset>(
+    COMPRESSION_PRESETS.balanced.resizePreset,
+  );
   const [compressedUri, setCompressedUri] = useState<string | null>(null);
   const [compressedSize, setCompressedSize] = useState(0);
   const [compressedWidth, setCompressedWidth] = useState(0);
@@ -49,16 +72,45 @@ export function ImageCompressorScreen({ onBack }: ImageCompressorScreenProps) {
   const [isCompressing, setIsCompressing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  const activeQuickPreset = useMemo((): CompressionPreset => {
+    for (const [key] of QUICK_PRESETS) {
+      if (matchesQuickPreset(key, quality, resizePreset)) return key;
+    }
+    return 'custom';
+  }, [quality, resizePreset]);
+
   const savings = useMemo(
     () => savingsPercent(sourceSize, compressedSize),
     [sourceSize, compressedSize],
   );
+
+  const outputLargerThanInput = compressedSize > sourceSize && compressedSize > 0;
 
   const resetCompressed = useCallback(() => {
     setCompressedUri(null);
     setCompressedSize(0);
     setCompressedWidth(0);
     setCompressedHeight(0);
+  }, []);
+
+  const applyQuickPreset = useCallback(
+    (preset: Exclude<CompressionPreset, 'custom'>) => {
+      const config = COMPRESSION_PRESETS[preset];
+      console.log('[ImageCompressor] applyQuickPreset', { preset, config });
+      setQuality(config.quality);
+      setResizePreset(config.resizePreset);
+    },
+    [],
+  );
+
+  const handleQualityChange = useCallback((value: number) => {
+    console.log('[ImageCompressor] quality changed', { value });
+    setQuality(value);
+  }, []);
+
+  const handleResizeChange = useCallback((preset: ResizePreset) => {
+    console.log('[ImageCompressor] resize changed', { preset });
+    setResizePreset(preset);
   }, []);
 
   const pickImage = useCallback(async () => {
@@ -98,6 +150,8 @@ export function ImageCompressorScreen({ onBack }: ImageCompressorScreenProps) {
     setSourceWidth(asset.width ?? 0);
     setSourceHeight(asset.height ?? 0);
     setSourceSize(sizeBytes);
+    setQuality(COMPRESSION_PRESETS.balanced.quality);
+    setResizePreset(COMPRESSION_PRESETS.balanced.resizePreset);
     resetCompressed();
   }, [resetCompressed]);
 
@@ -216,9 +270,10 @@ export function ImageCompressorScreen({ onBack }: ImageCompressorScreenProps) {
             <View style={styles.sizeRow}>
               <SizeBadge label="Original" bytes={sourceSize} />
               <SizeBadge
-                label="Compressed"
+                label="Output"
                 bytes={compressedSize || sourceSize}
                 highlight={compressedSize > 0 && compressedSize < sourceSize}
+                warning={outputLargerThanInput}
               />
             </View>
 
@@ -228,40 +283,103 @@ export function ImageCompressorScreen({ onBack }: ImageCompressorScreenProps) {
               </Text>
             )}
 
+            {outputLargerThanInput && (
+              <View style={styles.warningBox}>
+                <Text style={styles.warningTitle}>Output is larger than original</Text>
+                <Text style={styles.warningText}>
+                  Your photo may be HEIC — a very efficient format. Converting to JPEG at high
+                  quality can increase file size. Try a preset like Smaller or Small, or lower JPEG
+                  quality.
+                </Text>
+              </View>
+            )}
+
             {compressedWidth > 0 && (
               <Text style={styles.dimensions}>
-                {compressedWidth} × {compressedHeight}px
-                {resizePreset !== 'original' ? ` · resized from ${sourceWidth}×${sourceHeight}` : ''}
+                Output: {compressedWidth} × {compressedHeight}px
+                {resizePreset !== 'original'
+                  ? ` (from ${sourceWidth} × ${sourceHeight}px)`
+                  : ''}
               </Text>
             )}
 
-            <Text style={styles.controlLabel}>Quality · {Math.round(quality * 100)}%</Text>
+            <Text style={styles.sectionTitle}>Quick presets</Text>
+            <Text style={styles.sectionHint}>
+              Balanced is a good default — each preset adjusts dimensions and JPEG quality together.
+            </Text>
+            <View style={styles.quickPresetGrid}>
+              {QUICK_PRESETS.map(([key, config]) => {
+                const selected = activeQuickPreset === key;
+                return (
+                  <Pressable
+                    key={key}
+                    style={[styles.quickPresetCard, selected && styles.quickPresetCardSelected]}
+                    onPress={() => applyQuickPreset(key)}
+                  >
+                    <Text
+                      style={[styles.quickPresetLabel, selected && styles.quickPresetLabelSelected]}
+                    >
+                      {config.label}
+                    </Text>
+                    <Text style={styles.quickPresetDesc}>{config.description}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text style={styles.sectionTitle}>Fine-tune</Text>
+            {activeQuickPreset === 'custom' && (
+              <Text style={styles.customBadge}>Custom settings</Text>
+            )}
+
+            <Text style={styles.controlLabel}>
+              JPEG quality · {Math.round(quality * 100)}%
+            </Text>
+            <Text style={styles.controlHint}>
+              How much detail to keep when saving as JPEG — does not change pixel dimensions.
+            </Text>
             <Slider
               style={styles.slider}
               minimumValue={0.2}
-              maximumValue={1}
+              maximumValue={MAX_JPEG_QUALITY}
               step={0.05}
-              value={quality}
-              onValueChange={setQuality}
+              value={Math.min(quality, MAX_JPEG_QUALITY)}
+              onValueChange={handleQualityChange}
               minimumTrackTintColor={colors.accent}
               maximumTrackTintColor={colors.border}
               thumbTintColor={colors.accent}
             />
 
-            <Text style={styles.controlLabel}>Resize</Text>
+            <Text style={styles.controlLabel}>Dimensions</Text>
+            <Text style={styles.controlHint}>
+              Scales width and height — separate from JPEG quality above.
+            </Text>
             <View style={styles.presetRow}>
               {RESIZE_OPTIONS.map((option) => {
                 const selected = resizePreset === option.key;
+                const targetWidth = getTargetWidth(option.key, sourceWidth);
+                const dimensionLabel =
+                  option.key === 'original'
+                    ? `${sourceWidth}px`
+                    : targetWidth
+                      ? `${targetWidth}px`
+                      : option.shortLabel;
+
                 return (
                   <Pressable
                     key={option.key}
                     style={[styles.presetChip, selected && styles.presetChipSelected]}
-                    onPress={() => setResizePreset(option.key)}
+                    onPress={() => handleResizeChange(option.key)}
                   >
                     <Text
                       style={[styles.presetText, selected && styles.presetTextSelected]}
                     >
-                      {option.label}
+                      {option.shortLabel}
+                    </Text>
+                    <Text
+                      style={[styles.presetSubtext, selected && styles.presetSubtextSelected]}
+                    >
+                      {dimensionLabel}
                     </Text>
                   </Pressable>
                 );
@@ -273,7 +391,7 @@ export function ImageCompressorScreen({ onBack }: ImageCompressorScreenProps) {
                 <Text style={styles.secondaryButtonText}>Change photo</Text>
               </Pressable>
 
-              {compressedUri && !isCompressing && (
+              {compressedUri && !isCompressing && !outputLargerThanInput && (
                 <>
                   <Pressable
                     style={styles.primaryButton}
@@ -290,6 +408,12 @@ export function ImageCompressorScreen({ onBack }: ImageCompressorScreenProps) {
                     <Text style={styles.outlineButtonText}>Share</Text>
                   </Pressable>
                 </>
+              )}
+
+              {compressedUri && !isCompressing && outputLargerThanInput && (
+                <Pressable style={styles.outlineButton} onPress={shareImage}>
+                  <Text style={styles.outlineButtonText}>Share anyway</Text>
+                </Pressable>
               )}
             </View>
           </>
@@ -386,10 +510,77 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
   },
+  warningBox: {
+    backgroundColor: '#2A2010',
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.warning,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  warningTitle: {
+    color: colors.warning,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  warningText: {
+    color: colors.textMuted,
+    fontSize: 13,
+    lineHeight: 19,
+  },
   dimensions: {
     color: colors.textMuted,
     fontSize: 13,
     textAlign: 'center',
+  },
+  sectionTitle: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: spacing.sm,
+  },
+  sectionHint: {
+    color: colors.textMuted,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: -spacing.xs,
+  },
+  quickPresetGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  quickPresetCard: {
+    width: '48%',
+    flexGrow: 1,
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  quickPresetCardSelected: {
+    borderColor: colors.accent,
+    backgroundColor: colors.accentMuted,
+  },
+  quickPresetLabel: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  quickPresetLabelSelected: {
+    color: '#fff',
+  },
+  quickPresetDesc: {
+    color: colors.textMuted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  customBadge: {
+    color: colors.warning,
+    fontSize: 12,
+    fontWeight: '600',
   },
   controlLabel: {
     color: colors.textMuted,
@@ -397,7 +588,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
-    marginTop: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  controlHint: {
+    color: colors.textMuted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: -spacing.xs,
   },
   slider: {
     width: '100%',
@@ -409,12 +606,16 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   presetChip: {
-    paddingHorizontal: spacing.md,
+    flex: 1,
+    minWidth: '22%',
+    paddingHorizontal: spacing.sm,
     paddingVertical: spacing.sm,
     borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
+    alignItems: 'center',
+    gap: 2,
   },
   presetChipSelected: {
     borderColor: colors.accent,
@@ -422,11 +623,18 @@ const styles = StyleSheet.create({
   },
   presetText: {
     color: colors.textMuted,
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
   },
   presetTextSelected: {
     color: colors.text,
+  },
+  presetSubtext: {
+    color: colors.textMuted,
+    fontSize: 11,
+  },
+  presetSubtextSelected: {
+    color: '#CBD5E1',
   },
   actions: {
     gap: spacing.sm,
